@@ -145,6 +145,14 @@ let trees = []
 let particles = []
 let keys = {}
 
+// ========== 稳定性统计 ==========
+let stabilitySum = 0
+let stabilityWeight = 0
+
+// ========== 碰撞常量（赛道抽象距离单位） ==========
+const HOOP_COLLISION_DIST = 30
+const OBSTACLE_COLLISION_LATERAL = 18
+
 // ========== 工具函数 ==========
 function formatTime(ms) {
   const seconds = Math.floor(ms / 1000)
@@ -200,6 +208,8 @@ function initGame() {
   progress.value = 0
   balance.value = 50
   speed.value = 0
+  stabilitySum = 0
+  stabilityWeight = 0
 }
 
 function generateTrack() {
@@ -322,28 +332,38 @@ function updatePhysics(dt) {
   const trackInfo = getTrackAtDistance(hoop.distance)
   const trackCenterOffset = hoop.lateralOffset - trackInfo.centerX * 0.3
 
-  // 失去平衡的因素
+  // 失去平衡的因素（balance偏离50的方向：<50向左倒，>50向右倒，统一用正的"失衡程度"）
   let balanceChange = 0
-  balanceChange -= Math.abs(trackCenterOffset) * 0.02 * deltaTime
-  balanceChange -= Math.abs(hoop.angularVelocity) * 3 * deltaTime
-  balanceChange -= (hoop.velocity / MAX_SPEED) * 0.05 * deltaTime
+  const imbalanceForce = Math.abs(trackCenterOffset) * 0.02 * deltaTime
+  const turnForce = Math.abs(hoop.angularVelocity) * 3 * deltaTime
+  const speedForce = (hoop.velocity / MAX_SPEED) * 0.05 * deltaTime
 
-  // 速度太慢也会倒（陀螺效应）
+  // 出界/转向/速度高 → 向"失衡方向"推（根据当前tilt方向或随机推向0或100）
+  const currentDirection = balance.value < 50 ? -1 : 1
+  balanceChange -= (imbalanceForce + turnForce + speedForce) * currentDirection
+
+  // 速度太慢也会倒（陀螺效应），方向随机推向最近的极端
   if (hoop.velocity < 1) {
-    balanceChange -= (1 - hoop.velocity) * 0.3 * deltaTime
+    const slowForce = (1 - hoop.velocity) * 0.3 * deltaTime
+    balanceChange -= slowForce * currentDirection
   }
 
-  // 铁钩推的时候增加稳定性
+  // 铁钩推的时候：扶正效果，把 balance 拉回 50
   if (hook.power > 0) {
-    balanceChange += hook.power * 0.5 * deltaTime
+    const distanceToCenter = 50 - balance.value
+    balanceChange += distanceToCenter * hook.power * 0.08 * deltaTime
   }
 
-  // 自然恢复
-  if (balance.value > 20 && balance.value < 80) {
-    balanceChange += (50 - balance.value) * BALANCE_RECOVERY * 0.01 * deltaTime
-  }
+  // 自然恢复（全程有效，恢复力增强）：把 balance 拉回 50
+  const distanceToCenter = 50 - balance.value
+  balanceChange += distanceToCenter * 0.02 * deltaTime
 
   balance.value = clamp(balance.value + balanceChange, 0, 100)
+
+  // 统计稳定性（时间加权累计 balancePercent）
+  const currentBalancePercent = 100 - Math.abs(balance.value - 50) * 2
+  stabilitySum += currentBalancePercent * dt
+  stabilityWeight += dt
 
   // 铁环倾斜度（影响视觉）
   hoop.tilt = (balance.value - 50) / 50
@@ -383,9 +403,11 @@ function checkObstacleCollision() {
     if (obs.hit) continue
     const distDiff = Math.abs(obs.distance - hoop.distance)
     const lateralDiff = Math.abs(obs.lateral - hoop.lateralOffset)
-    if (distDiff < HOOP_RADIUS && lateralDiff < obs.size + HOOP_RADIUS * 0.5) {
+    if (distDiff < HOOP_COLLISION_DIST && lateralDiff < OBSTACLE_COLLISION_LATERAL) {
       obs.hit = true
-      balance.value += (balance.value < 50 ? -15 : 15)
+      // 撞击使铁环向远离50的方向倾斜（加剧当前倾斜方向）
+      const pushDirection = balance.value < 50 ? -1 : 1
+      balance.value = clamp(balance.value + pushDirection * 20, 0, 100)
       hoop.velocity *= 0.6
       for (let i = 0; i < 10; i++) {
         particles.push(createHitParticle(obs))
@@ -901,9 +923,7 @@ function endGame(win) {
 
   // 计算分数
   const time = elapsedTime.value
-  const stabilityScore = Math.floor(
-    obstacles.reduce((sum, o) => sum + (o.hit ? 0 : 100 / obstacles.length), 0)
-  )
+  const stabilityScore = stabilityWeight > 0 ? Math.floor(stabilitySum / stabilityWeight) : 0
   const progressScore = win ? 100 : Math.floor(progress.value * 100)
 
   let timeScore

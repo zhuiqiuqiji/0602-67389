@@ -66,24 +66,9 @@
           </div>
         </div>
 
-        <div class="select-section" v-if="gameMode === 'online'">
-          <h3>在线大厅</h3>
-          <div class="lobby-box">
-            <div class="lobby-status"><span class="dot green"></span> 已连接 · 房间 {{ onlineRoomId }}</div>
-            <div class="lobby-players">
-              <div v-for="(p, idx) in onlinePlayers" :key="idx" class="lobby-player">
-                <span class="player-avatar">{{ p.avatar }}</span>
-                <span class="player-name">{{ p.name }}</span>
-                <span class="player-ping">{{ p.ping }}ms</span>
-              </div>
-            </div>
-            <button class="menu-btn primary small" @click="startGame" style="margin-top:12px">匹配开始</button>
-          </div>
-        </div>
-
         <div class="select-actions">
           <button class="menu-btn back" @click="gameState = 'menu'">返回</button>
-          <button v-if="gameMode !== 'online'" class="menu-btn primary" @click="startGame">开始游戏</button>
+          <button class="menu-btn primary" @click="startGame">开始游戏</button>
         </div>
       </div>
     </div>
@@ -131,6 +116,86 @@
 
     <div v-if="gameState === 'playing' && gameMode === 'trick' && activeTrickZone" class="trick-zone-hint">
       <span class="trick-icon">🎪</span> {{ activeTrickZone.name }} — 按 <span class="key">空格</span> 完成技巧！
+    </div>
+
+    <!-- ========== 在线大厅 ========== -->
+    <div v-if="gameState === 'online-lobby'" class="overlay">
+      <div class="menu-box lobby-menu">
+        <h2 class="select-title">🌐 在线比赛</h2>
+
+        <div class="lobby-conn" v-if="onlineStatus === 'connecting'">
+          <div class="spinner"></div>
+          <p class="conn-text">正在连接服务器...</p>
+        </div>
+
+        <template v-else>
+          <div class="lobby-header">
+            <div class="lobby-room"><span class="dot green"></span> 房间 {{ onlineRoomId }}</div>
+            <div class="lobby-status-tag" :class="onlineStatus">
+              {{ onlineStatus === 'matching' ? '匹配中...' : onlineStatus === 'ready' ? '匹配完成' : onlineStatus === 'all-ready' ? '即将开始！' : onlineStatus }}
+            </div>
+          </div>
+
+          <div class="lobby-player-list">
+            <div class="lobby-me">
+              <span class="player-avatar">🎮</span>
+              <span class="player-name me-name">你</span>
+              <span class="player-ready" :class="{ ready: true }">✅ 就绪</span>
+            </div>
+            <transition-group name="slide-in">
+              <div v-for="(p, idx) in onlinePlayers" :key="p.name + idx" class="lobby-player-row">
+                <span class="player-avatar">{{ p.avatar }}</span>
+                <span class="player-name">{{ p.name }}</span>
+                <span class="player-ping">{{ p.ping }}ms</span>
+                <span class="player-ready" :class="{ ready: p.ready }">{{ p.ready ? '✅' : '⏳' }}</span>
+              </div>
+            </transition-group>
+            <div v-if="onlineStatus === 'matching'" class="lobby-waiting">
+              <div class="spinner small"></div> 等待更多玩家加入...
+            </div>
+          </div>
+
+          <div class="select-section" style="margin-top:16px">
+            <h3>选择铁环</h3>
+            <div class="card-row">
+              <div v-for="(h, idx) in hoopTypes" :key="idx" class="card" :class="{ selected: selectedHoop === idx }" @click="selectedHoop = idx">
+                <div class="card-icon">{{ h.icon }}</div>
+                <div class="card-name">{{ h.name }}</div>
+              </div>
+            </div>
+          </div>
+
+          <div class="select-section">
+            <h3>铁环外观</h3>
+            <div class="color-row">
+              <div v-for="(c, idx) in hoopColors" :key="idx" class="color-swatch" :class="{ selected: selectedColor === idx }" :style="{ background: c.main }" @click="selectedColor = idx"></div>
+            </div>
+          </div>
+
+          <div class="select-section">
+            <h3>选择地图</h3>
+            <div class="card-row">
+              <div v-for="(m, idx) in mapTypes" :key="idx" class="card" :class="{ selected: selectedMap === idx }" @click="selectedMap = idx">
+                <div class="card-icon">{{ m.icon }}</div>
+                <div class="card-name">{{ m.name }}</div>
+              </div>
+            </div>
+          </div>
+
+          <div class="lobby-actions">
+            <button class="menu-btn back" @click="gameState = 'menu'">离开</button>
+            <button class="menu-btn primary" :disabled="onlineStatus === 'matching' || onlineStatus === 'connecting'" @click="toggleLobbyReady">
+              {{ lobbyReady ? '✅ 已就绪' : '🎯 准备就绪' }}
+            </button>
+          </div>
+        </template>
+      </div>
+    </div>
+
+    <!-- ========== 倒计时 ========== -->
+    <div v-if="gameState === 'countdown'" class="countdown-overlay">
+      <div class="countdown-number">{{ Math.ceil(onlineCountdown / 1000) }}</div>
+      <div class="countdown-label">{{ Math.ceil(onlineCountdown / 1000) > 0 ? '准备！' : '出发！' }}</div>
     </div>
 
     <!-- ========== 结束界面 ========== -->
@@ -254,8 +319,14 @@ const aiLevels = [
   { name: '🔴 高手', skill: 0.9 }
 ]
 
+const HOOP_COLLISION_DIST = 30
+const OBSTACLE_COLLISION_LATERAL = 18
+
 const onlinePlayers = ref([])
 const onlineRoomId = ref('')
+const onlineStatus = ref('idle')
+const onlineCountdown = ref(0)
+const lobbyReady = ref(false)
 
 const elapsedTime = ref(0)
 const progress = ref(0)
@@ -311,16 +382,59 @@ function getColor() { return hoopColors[selectedColor.value] }
 function goToSelect(mode) { gameMode.value = mode; gameState.value = 'select' }
 function goToOnline() {
   gameMode.value = 'online'
-  onlinePlayers.value = generateOnlinePlayers()
-  onlineRoomId.value = 'ROOM-' + Math.random().toString(36).substr(2, 6).toUpperCase()
-  gameState.value = 'select'
+  onlineStatus.value = 'connecting'
+  lobbyReady.value = false
+  onlinePlayers.value = []
+  gameState.value = 'online-lobby'
+  onlineRoomId.value = ''
+
+  const connTimer = setTimeout(() => {
+    onlineStatus.value = 'connected'
+    const seed = Date.now().toString(36).toUpperCase().slice(-6)
+    onlineRoomId.value = 'ROOM-' + seed
+    onlineStatus.value = 'matching'
+    const onlinePool = [
+      { name: '小明', avatar: '😎', basePing: 20 },
+      { name: '铁环侠', avatar: '🤠', basePing: 35 },
+      { name: '风中少年', avatar: '🧑‍🦱', basePing: 25 },
+      { name: '追风者', avatar: '🏃', basePing: 50 },
+      { name: '老司机', avatar: '🦊', basePing: 45 },
+      { name: '小飞侠', avatar: '�', basePing: 30 },
+      { name: '青衫客', avatar: '�', basePing: 60 },
+      { name: '赤兔', avatar: '�', basePing: 28 }
+    ]
+    const targetCount = 3 + Math.floor(Math.random() * 3)
+    const shuffled = onlinePool.sort(() => Math.random() - 0.5).slice(0, targetCount)
+    let added = 0
+    const addInterval = setInterval(() => {
+      if (added >= shuffled.length) {
+        clearInterval(addInterval)
+        onlineStatus.value = 'ready'
+        return
+      }
+      const p = shuffled[added]
+      onlinePlayers.value.push({
+        ...p,
+        ping: p.basePing + Math.floor(Math.random() * 30),
+        ready: Math.random() > 0.3,
+        joined: true
+      })
+      added++
+    }, 600 + Math.random() * 500)
+  }, 1500)
 }
-function generateOnlinePlayers() {
-  const names = ['小明', '铁环侠', '风中少年', '追风者', '老司机', '小飞侠']
-  const avatars = ['😎', '🤠', '🧑‍🦱', '🏃', '🦊', '🐱']
-  return Array.from({ length: 3 + Math.floor(Math.random() * 3) }, (_, i) => ({
-    name: names[i % names.length], avatar: avatars[i % avatars.length], ping: 15 + Math.floor(Math.random() * 80)
-  }))
+function toggleLobbyReady() {
+  lobbyReady.value = !lobbyReady.value
+  if (lobbyReady.value) {
+    onlineStatus.value = 'all-ready'
+    setTimeout(() => {
+      if (gameState.value === 'online-lobby') {
+        startGame()
+      }
+    }, 2000)
+  } else {
+    onlineStatus.value = 'ready'
+  }
 }
 
 function generateTrack() {
@@ -385,9 +499,14 @@ function generateAIRacers() {
   const racers = []
   for (let i = 0; i < count; i++) {
     racers.push({
-      name: names[i % names.length], distance: 0, lateralOffset: 0, velocity: 0, balance: 50,
+      name: names[i % names.length],
+      distance: 0, lateralOffset: 0, angle: 0, rotation: 0, tilt: 0,
+      velocity: 0, angularVelocity: 0,
+      balance: 50,
       skill: gameMode.value === 'online' ? 0.5 + Math.random() * 0.4 : aiSkill,
-      finished: false, finishTime: 0, targetLateral: 0, targetSpeed: 0
+      finished: false, finishTime: 0, dead: false,
+      hook: { power: 0, isPushing: false, pushTimer: 0 },
+      color: hoopColors[(i + 1) % hoopColors.length]
     })
   }
   return racers
@@ -519,13 +638,13 @@ function updatePhysics(dt) {
   progress.value = clamp(hoop.distance / map.trackLength, 0, 1)
   speed.value = hoop.velocity
 
-  const collisionDist = hp.radius * 0.85
-  const collisionLateral = hp.radius * 0.5
+  const collisionDist = HOOP_COLLISION_DIST
+  const collisionLateral = OBSTACLE_COLLISION_LATERAL
   for (const obs of obstacles) {
     if (obs.hit) continue
     const dd = Math.abs(obs.distance - hoop.distance)
     const ld = Math.abs(obs.lateral - hoop.lateralOffset)
-    if (dd < collisionDist && ld < collisionLateral + obs.size * 0.4) {
+    if (dd < collisionDist && ld < collisionLateral + obs.size * 0.1) {
       obs.hit = true
       const pushDir = balance.value < 50 ? -1 : 1
       const impact = 20 * (1 / hp.gyroFactor * 0.5 + 0.5)
@@ -557,15 +676,90 @@ function updatePhysics(dt) {
   }
 
   for (const ai of aiRacers) {
-    if (ai.finished) continue
+    if (ai.finished || ai.dead) continue
+    const aiHp = getHoop()
+    const aiMap = getMap()
     const ti = getTrackAtDistance(ai.distance)
-    ai.targetLateral = ti.centerX * 0.3 + Math.sin(ai.distance * 0.01) * 10
-    ai.lateralOffset = lerp(ai.lateralOffset, ai.targetLateral, ai.skill * 0.1 * deltaTime)
-    ai.targetSpeed = getHoop().maxSpeed * ai.skill * (0.7 + Math.random() * 0.3)
-    ai.velocity = lerp(ai.velocity, ai.targetSpeed, ai.skill * 0.05 * deltaTime)
-    ai.distance += ai.velocity * deltaTime
-    ai.balance = clamp(ai.balance + (Math.random() - 0.5) * (1 - ai.skill) * 5 * deltaTime, 5, 95)
-    if (ai.distance >= map.trackLength) { ai.finished = true; ai.finishTime = elapsedTime.value }
+
+    let accelerate = 0, turn = 0
+
+    const diffToCenter = ti.centerX * 0.3 - ai.lateralOffset
+    const targetTurn = clamp(diffToCenter / 60, -1, 1)
+    turn = targetTurn * (0.6 + ai.skill * 0.4)
+
+    accelerate = (0.6 + ai.skill * 0.4)
+
+    if (Math.abs(ai.balance - 50) > 35) accelerate = -0.3
+
+    if (ai.hook.pushTimer > 0) {
+      ai.hook.pushTimer -= dt / 16.67
+      accelerate += 2 * aiHp.mass
+      ai.hook.power = ai.hook.pushTimer / 15
+    } else {
+      ai.hook.power = 0
+      ai.hook.isPushing = false
+    }
+    if (Math.random() < ai.skill * 0.015 && !ai.hook.isPushing && ai.velocity > 1.5) {
+      ai.hook.isPushing = true
+      ai.hook.pushTimer = 15
+    }
+
+    ai.velocity += accelerate * (aiHp.accel / aiHp.inertia) * dt / 16.67
+    ai.velocity -= aiHp.friction * aiHp.mass * dt / 16.67
+    ai.velocity *= (1 - 0.001 * (1 / aiHp.inertia) * dt / 16.67)
+    ai.velocity = clamp(ai.velocity, 0, aiHp.maxSpeed)
+
+    const turnAmount = turn * aiHp.turnRate * (0.5 + ai.velocity / aiHp.maxSpeed * 0.5)
+    ai.angularVelocity = turnAmount * dt / 16.67
+    ai.lateralOffset += turn * 0.8 * (1 / aiHp.mass * 0.5 + 0.5) * dt / 16.67
+    ai.lateralOffset = clamp(ai.lateralOffset, -(aiMap.trackWidth * 0.7), aiMap.trackWidth * 0.7)
+
+    ai.distance += ai.velocity * dt / 16.67
+    ai.rotation += ai.velocity * (3 / aiHp.radius * 35) * dt / 16.67
+    ai.angle += ai.angularVelocity
+
+    const aiTrackCenterOffset = ai.lateralOffset - ti.centerX * 0.3
+    let aiBalanceChange = 0
+    const aiCurDir = ai.balance < 50 ? -1 : 1
+    const aiImbalanceForce = Math.abs(aiTrackCenterOffset) * 0.02 * dt / 16.67
+    const aiTurnForce = Math.abs(ai.angularVelocity) * 3 * dt / 16.67
+    aiBalanceChange -= (aiImbalanceForce + aiTurnForce) * aiCurDir
+
+    const aiGyroBonus = (ai.velocity / aiHp.maxSpeed) * 0.03 * aiHp.gyroFactor * dt / 16.67
+    const aiDistToCenter = 50 - ai.balance
+    aiBalanceChange += aiDistToCenter * aiGyroBonus
+
+    if (ai.velocity < 1) {
+      const aiSlowForce = (1 - ai.velocity) * 0.3 * (1 / aiHp.gyroFactor) * dt / 16.67
+      aiBalanceChange -= aiSlowForce * aiCurDir
+    }
+    if (ai.hook.power > 0) {
+      aiBalanceChange += aiDistToCenter * ai.hook.power * 0.08 * dt / 16.67
+    }
+    aiBalanceChange += aiDistToCenter * 0.02 * dt / 16.67
+
+    ai.balance = clamp(ai.balance + aiBalanceChange, 0, 100)
+    ai.tilt = (ai.balance - 50) / 50
+
+    if (ai.balance <= 0 || ai.balance >= 100) { ai.dead = true; continue }
+
+    for (const obs of obstacles) {
+      if (obs.hit) continue
+      const dd = Math.abs(obs.distance - ai.distance)
+      const ld = Math.abs(obs.lateral - ai.lateralOffset)
+      if (dd < HOOP_COLLISION_DIST && ld < OBSTACLE_COLLISION_LATERAL + obs.size * 0.1) {
+        obs.hit = true
+        const pushDir = ai.balance < 50 ? -1 : 1
+        ai.balance = clamp(ai.balance + pushDir * 20 * (1 / aiHp.gyroFactor * 0.5 + 0.5), 0, 100)
+        ai.velocity *= 0.6
+      }
+    }
+
+    if (Math.abs(aiTrackCenterOffset) > aiMap.trackWidth / 2 - 10) {
+      ai.balance -= 2 * dt / 16.67
+    }
+
+    if (ai.distance >= aiMap.trackLength) { ai.finished = true; ai.finishTime = elapsedTime.value }
   }
 
   for (let i = particles.length - 1; i >= 0; i--) {
@@ -886,20 +1080,34 @@ function drawMinimap() {
 }
 
 function gameLoop(timestamp) {
-  if (gameState.value !== 'playing') return
+  if (gameState.value !== 'playing' && gameState.value !== 'countdown') return
   if (!lastTime) lastTime = timestamp
   const dt = Math.min(timestamp - lastTime, 50)
   lastTime = timestamp
-  elapsedTime.value += dt
-  updatePhysics(dt)
-  render()
+  if (gameState.value === 'countdown') {
+    onlineCountdown.value -= dt
+    if (onlineCountdown.value <= 0) {
+      gameState.value = 'playing'
+    }
+    render()
+  } else {
+    elapsedTime.value += dt
+    updatePhysics(dt)
+    render()
+  }
   animationId = requestAnimationFrame(gameLoop)
 }
 
 function startGame() {
   initGame()
-  gameState.value = 'playing'
+  if (gameMode.value === 'online') {
+    onlineCountdown.value = 3000
+    gameState.value = 'countdown'
+  } else {
+    gameState.value = 'playing'
+  }
   lastTime = 0
+  if (animationId) cancelAnimationFrame(animationId)
   animationId = requestAnimationFrame(gameLoop)
 }
 
@@ -1044,4 +1252,31 @@ onUnmounted(() => {
 .rank.C { color: #2196F3; }
 .rank.D { color: #9E9E9E; }
 .end-actions { display: flex; gap: 12px; justify-content: center; }
+.lobby-menu { max-height: 90vh; overflow-y: auto; }
+.lobby-conn { display: flex; flex-direction: column; align-items: center; padding: 60px 0; gap: 20px; }
+.conn-text { font-size: 18px; color: #666; }
+.spinner { width: 48px; height: 48px; border: 4px solid #e0e0e0; border-top-color: #4CAF50; border-radius: 50%; animation: spin 0.8s linear infinite; }
+.spinner.small { width: 20px; height: 20px; border-width: 2px; display: inline-block; vertical-align: middle; }
+@keyframes spin { to { transform: rotate(360deg); } }
+.lobby-header { display: flex; justify-content: space-between; align-items: center; margin-bottom: 16px; padding: 0 4px; }
+.lobby-room { font-size: 14px; color: #4CAF50; font-weight: bold; display: flex; align-items: center; gap: 6px; }
+.lobby-status-tag { font-size: 12px; padding: 4px 12px; border-radius: 20px; font-weight: bold; }
+.lobby-status-tag.matching { background: #FFF3E0; color: #E65100; }
+.lobby-status-tag.ready { background: #E8F5E9; color: #2E7D32; }
+.lobby-status-tag.all-ready { background: #E3F2FD; color: #1565C0; animation: pulse 0.8s infinite alternate; }
+.lobby-player-list { background: #f8f9fa; border-radius: 12px; padding: 12px; margin-bottom: 8px; }
+.lobby-me { display: flex; align-items: center; gap: 8px; padding: 8px 10px; background: #E3F2FD; border-radius: 8px; margin-bottom: 6px; }
+.me-name { font-weight: bold; color: #1565C0; }
+.lobby-player-row { display: flex; align-items: center; gap: 8px; padding: 7px 10px; border-bottom: 1px solid #eee; font-size: 14px; color: #555; }
+.lobby-player-row:last-child { border-bottom: none; }
+.player-ready { font-size: 13px; color: #9E9E9E; margin-left: auto; }
+.player-ready.ready { color: #4CAF50; }
+.lobby-waiting { text-align: center; padding: 10px; font-size: 13px; color: #999; }
+.lobby-actions { display: flex; gap: 12px; justify-content: center; margin-top: 16px; }
+.slide-in-enter-active { transition: all 0.4s ease-out; }
+.slide-in-enter-from { opacity: 0; transform: translateX(-20px); }
+.countdown-overlay { position: absolute; top: 0; left: 0; right: 0; bottom: 0; display: flex; flex-direction: column; justify-content: center; align-items: center; background: rgba(0,0,0,0.5); z-index: 100; pointer-events: none; }
+.countdown-number { font-size: 120px; font-weight: 900; color: #fff; text-shadow: 0 4px 20px rgba(0,0,0,0.5); animation: countdown-pop 0.3s ease-out; line-height: 1; }
+.countdown-label { font-size: 28px; color: #FFD700; font-weight: bold; margin-top: 10px; text-shadow: 0 2px 10px rgba(0,0,0,0.4); }
+@keyframes countdown-pop { from { transform: scale(1.5); opacity: 0; } to { transform: scale(1); opacity: 1; } }
 </style>
